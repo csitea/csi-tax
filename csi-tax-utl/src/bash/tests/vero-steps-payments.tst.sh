@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+#------------------------------------------------------------------------------
+# Test suite for stepPayments, stepTasks and the step loop of
+# src/node/vero-steps.mjs, and clickEl of vero-click.mjs, in a headless
+# Playwright Firefox on a local fake OmaVero (ctx.route): no network.
+# The live runs of 2026-12-01 (csitea dc7c9c9a) are the cases:
+#   1. Two CSV links whose label sits in a child <span> (plus a hidden copy)
+#      are clicked once each: 2 downloads, 2 rows (15:00Z: 4 downloads in
+#      duplicate pairs, then a download timeout)
+#   2. A failed payments step does not stop the run: stepTasks still saves
+#      the tasks page, and the STEPS line gives every step's status
+#   3. A control that leaves the page while its mouse click waits is not
+#      DOM-clicked: clickEl returns 'gone' at once (15:28Z: the DOM click
+#      waited 30 s for the decisions link)
+# Needs the module's playwright and its firefox build; without them it
+# prints SKIP, which the fast tier counts as a failure.
+#------------------------------------------------------------------------------
+# test-timeout: 180
+set -uo pipefail
+export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright}"
+source "$(dirname "$0")/vero-test-lib.inc.sh"
+
+if [[ ! -d "$MOD_ROOT/node_modules/playwright" ]]; then
+  echo "SKIP: no playwright in $MOD_ROOT/node_modules (npm ci)"; finish
+fi
+
+cat >"$T/site.html" <<'HTML'
+<html><body>
+<header><div role="tablist"><a role="tab" href="#front">Omat verolajit</a><a role="tab" href="#tasks">Tehtävät</a></div></header>
+<main id="m"></main>
+<script>
+const L = 'Lataa tiedostona (csv)';
+function render() {
+  const h = location.hash || '#front', m = document.getElementById('m');
+  if (h === '#front') m.innerHTML = '<p>Etusivu</p><a href="#payments">Suoritetut maksut ja palautukset</a>';
+  if (h === '#tasks') m.innerHTML = '<p>Tehtävälista</p>';
+  if (h === '#payments') m.innerHTML = '<p>Maksut</p>'
+    + '<a href="/dl/1.csv"><span>' + L + '</span></a><a href="/dl/2.csv"><i></i><span>' + L + '</span></a>'
+    + '<div style="display:none"><a href="/dl/9.csv"><span>' + L + '</span></a></div>';
+}
+window.onhashchange = render; render();
+</script></body></html>
+HTML
+
+cat >"$T/run.mjs" <<JS
+import { firefox } from '$MOD_ROOT/node_modules/playwright/index.mjs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { _test as S } from '$MOD_ROOT/src/node/vero-steps.mjs';
+import { clickEl } from '$MOD_ROOT/src/node/vero-click.mjs';
+const cnf = JSON.parse(readFileSync('$MOD_ROOT/cnf/vero-ui.json', 'utf8'));
+const ui = { ...cnf, tabs: { front: 'Omat verolajit', tasks: 'Tehtävät' } };
+const B = 'https://omavero.test/';
+const b = await firefox.launch({ headless: true });
+const ctx = await b.newContext();
+const hits = [];
+await ctx.route('https://omavero.test/dl/**', (r) => { hits.push(new URL(r.request().url()).pathname);
+  r.fulfill({ contentType: 'text/csv', headers: { 'Content-Disposition': 'attachment; filename=t.csv' }, body: 'csv ' + r.request().url() }); });
+await ctx.route('https://omavero.test/', (r) => r.fulfill({ contentType: 'text/html; charset=utf-8', body: readFileSync('$T/site.html', 'utf8') }));
+const page = await ctx.newPage();
+const out = {};
+// 1
+S.init({ base: B, ui, out: '$T/o1' });
+await page.goto(B + '#front');
+await S.stepFront(null, page);
+out.t1err = await S.stepPayments(null, page).then(() => '', (e) => e.message.split('\n')[0]);
+out.t1hits = hits.join(',');
+out.t1rows = S.rows().length;
+out.t1shas = new Set(S.rows().map((r) => r.sha256)).size;
+// 2
+const lines = [];
+S.init({ base: B, ui, out: '$T/o2', logFn: (l) => lines.push(l) });
+await page.goto(B + '#front');
+const boom = async () => { throw new Error('download timeout (planted)'); };
+out.t2failed = await S.runSteps(null, page, [['stepFront', S.stepFront], ['stepPayments', boom], ['stepTasks', S.stepTasks]]);
+out.t2steps = lines.filter((l) => l.startsWith('STEPS ')).join('|');
+out.t2tasks = (() => { try { return readFileSync('$T/o2/pages/tasks.txt', 'utf8').trim(); } catch { return 'no tasks.txt'; } })();
+// 3
+await page.setContent('<div id="cover" style="position:fixed;inset:0;z-index:9"></div><button onclick="window.dom=1">Avaa</button>'
+  + '<script>setTimeout(() => document.querySelector("button").remove(), 500)</script>');
+const t3 = Date.now();
+out.t3 = await clickEl(page.getByRole('button', { name: 'Avaa' }), 2000).catch((e) => e.message.split('\n')[0]);
+out.t3ms = Date.now() - t3;
+console.log(JSON.stringify(out));
+await b.close();
+JS
+res=$(node "$T/run.mjs" 2>&1)
+if ! jq -e . >/dev/null 2>&1 <<<"$res"; then
+  grep -qiE "Executable doesn.t exist|npx playwright install" <<<"$res" && { echo "SKIP: no firefox build (npx playwright install firefox)"; finish; }
+  fail "fixture run: $res"; finish
+fi
+v() { jq -r ".$1" <<<"$res"; }
+[[ -z "$(v t1err)" && "$(v t1hits)" == "/dl/1.csv,/dl/2.csv" && "$(v t1rows)" == 2 && "$(v t1shas)" == 2 ]] \
+  && pass "1. each CSV link clicked once: 2 downloads, 2 distinct rows" \
+  || fail "1. err='$(v t1err)' hits=$(v t1hits) rows=$(v t1rows) shas=$(v t1shas)"
+[[ "$(v t2failed)" == 1 && "$(v t2steps)" == "STEPS stepFront=OK stepPayments=FAIL stepTasks=OK" && "$(v t2tasks)" == "Tehtävälista" ]] \
+  && pass "2. failed payments step: tasks still read, every step reported" \
+  || fail "2. failed=$(v t2failed) steps='$(v t2steps)' tasks='$(v t2tasks)'"
+[[ "$(v t3)" == gone && "$(v t3ms)" -lt 10000 ]] && pass "3. a control gone during its click is not DOM-clicked" || fail "3. $(v t3) in $(v t3ms) ms"
+finish

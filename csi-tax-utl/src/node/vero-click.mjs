@@ -42,7 +42,7 @@ async function firstHit(page, name) {
   return (await up.count()) && (await up.isVisible()) ? up : t.first();
 }
 
-const CLICKABLE = 'self::a or self::button or @role="link" or @role="button" or @role="tab" or @onclick';
+export const CLICKABLE = 'self::a or self::button or @role="link" or @role="button" or @role="tab" or @onclick';
 
 // describeMatches: for a click that did not land, each element carrying the
 // label, as tag / role / box / opacity / href / onclick / its clickable
@@ -100,8 +100,8 @@ export async function isSelected(loc) {
 }
 
 // clickControl: settle, findControl, click (unless opts.skipSelected and it
-// is already selected), settle again. Returns 'clicked', 'dom-clicked' or
-// 'selected'. A mouse click that does not land within opts.clickMs (default
+// is already selected), settle again. Returns 'clicked', 'dom-clicked',
+// 'gone' or 'selected'. A mouse click that does not land within opts.clickMs (default
 // 5 s) becomes a DOM click event on the same, already forbidden-checked
 // element (run 9: in a background window Playwright's "stable" check never
 // passes, and a transparent full-page layer would take a mouse click).
@@ -117,7 +117,7 @@ export async function clickControl(page, name, forbidden, timeoutMs, opts = {}) 
 }
 
 // clickEl: a mouse click, or after clickMs (default 5 s) a DOM click event
-// on the same element. Every click of the fetch goes through here; with a
+// on the same element, if it is still on the page ('gone' if not). Every click of the fetch goes through here; with a
 // forbidden list, the element's text and each line of it are checked
 // first, so no click of either kind lands on a forbidden control.
 export async function clickEl(loc, clickMs = 5000, forbidden = null) {
@@ -131,7 +131,12 @@ export async function clickEl(loc, clickMs = 5000, forbidden = null) {
     return 'clicked';
   } catch (e) {
     if (e.name !== 'TimeoutError') throw e;
-    await loc.dispatchEvent('click');
+    // the element is gone (live run 2026-12-01 15:28Z: the decisions link
+    // left the page while the mouse click waited, and the DOM click then
+    // waited 30 s for an element that never came back): no DOM click; the
+    // caller's own check (changed view, download) says if the click landed.
+    if (!(await loc.count().catch(() => 0))) return 'gone';
+    await loc.dispatchEvent('click', undefined, { timeout: clickMs });
     return 'dom-clicked';
   }
 }

@@ -9,7 +9,9 @@
 // (the session also aborts every PUT / PATCH / DELETE). Each step starts from
 // the front page, so a step that fails leaves the next one a known page; a
 // failed step logs a label-only probe (role, name, visible), the click log
-// and what covers the page, no page data, and the run stops there.
+// and what covers the page, no page data, and the run goes on with the next
+// step (home() FAILs a step that cannot get back to the front page); the
+// last line, STEPS, gives every step's status.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,7 +19,7 @@ import {
   arrivalDate, clickLog, dueDate, inYear, isPdf,
   manifestRow, MANIFEST_COLUMNS, driveCategory,
 } from './vero-lib.mjs';
-import { clickControl, clickEl, describeMatches, findControl, pageState, retrieveDoc, viewShape } from './vero-click.mjs';
+import { CLICKABLE, clickControl, clickEl, describeMatches, findControl, pageState, retrieveDoc, viewShape } from './vero-click.mjs';
 
 // One run's settings and results; set by runFetch, read by the steps.
 let BASE, YEAR, OUT, UI, rows, log;
@@ -272,12 +274,22 @@ async function stepMessages(ctx, page) {
   }
 }
 
+// csvLinks: each visible CSV link once. The label is often in a child
+// <span>: a text match is taken up to its clickable ancestor, so the link
+// and its own text are one element (run 2026-12-01 15:00Z: 2 links matched
+// 4 times, 4 downloads in duplicate pairs, then a download timeout).
+function csvLinks(page) {
+  const name = UI.links.payments_csv;
+  return page.getByRole('link', { name })
+    .or(page.locator(UI.selectors.main).getByText(name, { exact: true }).locator(`xpath=ancestor-or-self::*[${CLICKABLE}][1]`))
+    .filter({ visible: true });
+}
+
 async function stepPayments(ctx, page) {
   await home(page);
   await go(page, UI.links.payments);
   await findControl(page, UI.links.payments_csv, UI.forbidden_clicks);
-  const links = page.getByRole('link', { name: UI.links.payments_csv })
-    .or(page.locator('main').getByText(UI.links.payments_csv, { exact: true }));
+  const links = csvLinks(page);
   const today = new Date().toISOString().slice(0, 10);
   for (let i = 0; i < await links.count(); i++) {
     const [dl] = await Promise.all([page.waitForEvent('download'), clickEl(links.nth(i), 5000, UI.forbidden_clicks)]);
@@ -297,8 +309,6 @@ async function stepTasks(ctx, page) {
   save('pages', 'tasks.txt', await mainText(page));
 }
 
-// runFetch: the steps in order on the session's page; writes manifest.tsv
-// and returns 0, or 3 when a step failed.
 // the labels each step clicks, for the diagnostics of the next steps
 // when one fails (dispatch c-003 93d9a8d3: one failure tells more).
 const STEP_TARGETS = {
@@ -308,40 +318,55 @@ const STEP_TARGETS = {
 };
 const label = (k) => UI.tabs[k] || UI.links[k];
 
-export async function runFetch({ ctx, page, ui, base, year, out, logFn, record = false }) {
-  RECORD = !!record; SHAPES = 0;
-  BASE = base; YEAR = year; OUT = out; UI = ui; rows = []; log = logFn; DEPTH = 0; FRONT_URL = null;
-  if (LIVE && !LIVE.isClosed()) page = LIVE;
-  else if (page.isClosed()) page = await livePage(ctx, page, ui, base);
-  let failed = 0;
-  const steps = Object.entries({ stepFront, stepBalance, stepInbox, stepArchive, stepMessages, stepPayments, stepTasks });
+// failureLog: what a failed step leaves for an offline fix: labels and
+// shapes only, no page data.
+async function failureLog(page, steps, idx, name, e) {
+  log(`FAIL ${name}: ${e.message.split('\n')[0]}`);
+  for (const l of clickLog(e.message)) log(`CLICKLOG ${name} ${l}`);
+  if (e.label) log(`MATCHES ${name} ${e.label}: ${JSON.stringify(await describeMatches(page, e.label))}`);
+  for (const [next] of steps.slice(idx + 1, idx + 3)) {
+    for (const l of (STEP_TARGETS[next] || []).map(label)) {
+      const m = await describeMatches(page, l);
+      log(`NEXT ${next} ${l}: ${m.length ? JSON.stringify(m) : 'not on this page'}`);
+    }
+  }
+  log(`DIALOGS ${name} ${JSON.stringify(await dialogs(page))}`);
+  log(`PAGE ${name} at failure ${JSON.stringify(await pageState(page))}`);
+  await shape(page, 'at-failure');
+  log(`PROBE ${name} ${JSON.stringify(await probe(page))}`);
+}
+
+// runSteps: every step in order, each from the front page (home()); a
+// failed step does not stop the next ones (the owner's tasks, csitea
+// dc7c9c9a: stepTasks never ran after stepPayments failed). Returns the
+// count of failed steps; the STEPS line gives each step's status.
+async function runSteps(ctx, page, steps) {
+  const status = [];
   for (const [idx, [name, step]] of steps.entries()) {
     // visibility and focus at every step (dispatch c-002 481b549c): a
     // background window draws no frames (run 9).
     STEP = name;
     log(`PAGE ${name} ${JSON.stringify(await pageState(page))}`);
     try {
-      await step(ctx, page); log(`OK ${name}`);
+      await step(ctx, page); log(`OK ${name}`); status.push(`${name}=OK`);
     } catch (e) {
-      failed++; log(`FAIL ${name}: ${e.message.split('\n')[0]}`);
-      for (const l of clickLog(e.message)) log(`CLICKLOG ${name} ${l}`);
-      if (e.label) log(`MATCHES ${name} ${e.label}: ${JSON.stringify(await describeMatches(page, e.label))}`);
-      for (const [next] of steps.slice(idx + 1, idx + 3)) {
-        for (const l of (STEP_TARGETS[next] || []).map(label)) {
-          const m = await describeMatches(page, l);
-          log(`NEXT ${next} ${l}: ${m.length ? JSON.stringify(m) : 'not on this page'}`);
-        }
-      }
-      log(`DIALOGS ${name} ${JSON.stringify(await dialogs(page))}`);
-      log(`PAGE ${name} at failure ${JSON.stringify(await pageState(page))}`);
-      await shape(page, 'at-failure');
-      log(`PROBE ${name} ${JSON.stringify(await probe(page))}`);
-      // stop at the first failure (dispatch rule for live runs): the next
-      // steps start from a page in an unknown state.
-      log(`STOP after ${name}: the remaining steps did not run`);
-      break;
+      status.push(`${name}=FAIL`);
+      await failureLog(page, steps, idx, name, e);
     }
   }
+  log(`STEPS ${status.join(' ')}`);
+  return status.filter((x) => x.endsWith('=FAIL')).length;
+}
+
+// runFetch: the steps in order on the session's page; writes manifest.tsv
+// and returns 0, or 3 when a step failed.
+export async function runFetch({ ctx, page, ui, base, year, out, logFn, record = false }) {
+  RECORD = !!record; SHAPES = 0;
+  BASE = base; YEAR = year; OUT = out; UI = ui; rows = []; log = logFn; DEPTH = 0; FRONT_URL = null;
+  if (LIVE && !LIVE.isClosed()) page = LIVE;
+  else if (page.isClosed()) page = await livePage(ctx, page, ui, base);
+  const steps = Object.entries({ stepFront, stepBalance, stepInbox, stepArchive, stepMessages, stepPayments, stepTasks });
+  const failed = await runSteps(ctx, page, steps);
   writeFileSync(join(OUT, 'manifest.tsv'), [MANIFEST_COLUMNS.join('\t'), ...rows.map(manifestRow)].join('\n') + '\n', { mode: 0o600 });
   log(`${rows.length} file(s), ${failed} failed step(s); manifest ${join(OUT, 'manifest.tsv')}`);
   return failed ? 3 : 0;
@@ -350,5 +375,5 @@ export async function runFetch({ ctx, page, ui, base, year, out, logFn, record =
 // for vero-steps.tst.sh only: the steps on a local fixture.
 export const _test = {
   init({ base, ui, out, logFn = () => {}, record = false }) { BASE = base; UI = ui; OUT = out; rows = []; log = logFn; DEPTH = 0; FRONT_URL = null; RECORD = record; SHAPES = 0; STEP = 'test'; },
-  stepFront, stepBalance, home, depth: () => DEPTH, setDepth: (n) => { DEPTH = n; },
+  stepFront, stepBalance, stepPayments, stepTasks, runSteps, rows: () => rows, home, depth: () => DEPTH, setDepth: (n) => { DEPTH = n; },
 };

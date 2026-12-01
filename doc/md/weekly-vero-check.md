@@ -131,9 +131,16 @@ VERO_BASE_URL="$VERO_BASE_URL" DRY_RUN=0 ./run -a do_vero_fetch
 ```
 
 It ends with the count of files and the staging run. Exit 3 means a step
-failed (`FAIL <step>`). The run stops at the first failed step
-(`STOP after <step>`), so the later steps never act on a page in an unknown
-state. What was fetched is kept, and a rerun fetches again.
+failed (`FAIL <step>`). A failed step does not stop the run: the next
+step starts from the front page like every step, and FAILs itself if it
+cannot get back there (live runs of 2026-12-01: a failed payments or inbox
+step kept the tasks from being read). The last step line, `STEPS`, gives
+every step's status, e.g. `STEPS stepFront=OK ... stepPayments=FAIL stepTasks=OK`.
+What was fetched is kept, and a rerun fetches again.
+
+The payments step clicks each visible "Lataa tiedostona (csv)" link once:
+a label inside a child element is the same link, not a second one (the
+15:00Z run matched 2 links 4 times and downloaded each table twice).
 
 A run drives the tab of the window that is logged in. The session's own tab is
 only the first choice: if that tab is closed or logged out (run 11, 2026-11-24:
@@ -224,7 +231,10 @@ becomes a DOM click event on the same element, already checked against the
 forbidden list (run 9, 2026-11-24). Run 9 is the reason: a window in the background
 draws no frames, so Playwright's "stable" check never passes, and OmaVero
 keeps a transparent full-page busy layer (opacity 0) that would take a
-mouse click. The busy layer counts as idle at opacity 0. Before every click,
+mouse click. The DOM click goes only to an element still on the page: one
+that left it meanwhile gets none, and the step's own check (the view
+changed, a download came) decides (the live run of 2026-12-01 15:28Z waited
+30 s on a DOM click at a link already gone). The busy layer counts as idle at opacity 0. Before every click,
 of either kind, the element's text is checked against the forbidden list. Every
 step logs a `PAGE` line with the page's visibility and focus, and a failed
 step logs a second one.
