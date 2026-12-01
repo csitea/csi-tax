@@ -141,6 +141,10 @@ What was fetched is kept, and a rerun fetches again.
 The payments step clicks each visible "Lataa tiedostona (csv)" link once:
 a label inside a child element is the same link, not a second one (the
 15:00Z run matched 2 links 4 times and downloaded each table twice).
+The messages step opens one link per list row (a row may hold more than
+one) and gets back to the list by its tabs before the next row, never by
+a history back; a list that has shrunk meanwhile FAILs the step (the 16:34Z
+run went back to a 3-row list and waited on its link 8).
 
 A run drives the tab of the window that is logged in. The session's own tab is
 only the first choice: if that tab is closed or logged out (run 11, 2026-11-24:

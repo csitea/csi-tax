@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #------------------------------------------------------------------------------
-# Test suite for stepPayments, stepTasks and the step loop of
+# Test suite for stepPayments, stepMessages, stepTasks and the step loop of
 # src/node/vero-steps.mjs, and clickEl of vero-click.mjs, in a headless
 # Playwright Firefox on a local fake OmaVero (ctx.route): no network.
 # The live runs of 2026-12-01 (csitea dc7c9c9a) are the cases:
@@ -12,6 +12,9 @@
 #   3. A control that leaves the page while its mouse click waits is not
 #      DOM-clicked: clickEl returns 'gone' at once (15:28Z: the DOM click
 #      waited 30 s for the decisions link)
+#   4. stepMessages takes one link per row and gets back to the list by
+#      its tabs: 3 messages of the year from 4 rows of 2 links each
+#      (16:34Z: link 8 of the first count, past the end of a 3-row list)
 # Needs the module's playwright and its firefox build; without them it
 # prints SKIP, which the fast tier counts as a failure.
 #------------------------------------------------------------------------------
@@ -26,7 +29,7 @@ fi
 
 cat >"$T/site.html" <<'HTML'
 <html><body>
-<header><div role="tablist"><a role="tab" href="#front">Omat verolajit</a><a role="tab" href="#tasks">Tehtävät</a></div></header>
+<header><div role="tablist"><a role="tab" href="#front">Omat verolajit</a><a role="tab" href="#contact">Yhteydenpito</a><a role="tab" href="#tasks">Tehtävät</a></div></header>
 <main id="m"></main>
 <script>
 const L = 'Lataa tiedostona (csv)';
@@ -34,6 +37,11 @@ function render() {
   const h = location.hash || '#front', m = document.getElementById('m');
   if (h === '#front') m.innerHTML = '<p>Etusivu</p><a href="#payments">Suoritetut maksut ja palautukset</a>';
   if (h === '#tasks') m.innerHTML = '<p>Tehtävälista</p>';
+  if (h === '#contact') m.innerHTML = '<p>Yhteydenpito</p><a href="#messages">Avaa viestit</a>';
+  if (h === '#messages') m.innerHTML = '<p>Viestit</p><table><tbody>' + [[1, '2026'], [2, '2026'], [3, '2025'], [4, '2026']].map(([k, y]) =>
+    '<tr><td>' + k + '.11.' + y + '</td><td><a href="#msg/' + k + '">Aihe ' + k + '</a></td><td><a href="#att/' + k + '">Liite</a></td></tr>').join('') + '</tbody></table>';
+  if (h.startsWith('#msg/')) m.innerHTML = '<p>Viesti ' + h.split('/')[1] + '</p>';
+  if (h.startsWith('#att/')) m.innerHTML = '<p>Liitesivu ' + h.split('/')[1] + '</p>';
   if (h === '#payments') m.innerHTML = '<p>Maksut</p>'
     + '<a href="/dl/1.csv"><span>' + L + '</span></a><a href="/dl/2.csv"><i></i><span>' + L + '</span></a>'
     + '<div style="display:none"><a href="/dl/9.csv"><span>' + L + '</span></a></div>';
@@ -48,7 +56,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { _test as S } from '$MOD_ROOT/src/node/vero-steps.mjs';
 import { clickEl } from '$MOD_ROOT/src/node/vero-click.mjs';
 const cnf = JSON.parse(readFileSync('$MOD_ROOT/cnf/vero-ui.json', 'utf8'));
-const ui = { ...cnf, tabs: { front: 'Omat verolajit', tasks: 'Tehtävät' } };
+const ui = { ...cnf, tabs: { front: 'Omat verolajit', contact: 'Yhteydenpito', tasks: 'Tehtävät' } };
 const B = 'https://omavero.test/';
 const b = await firefox.launch({ headless: true });
 const ctx = await b.newContext();
@@ -80,6 +88,14 @@ await page.setContent('<div id="cover" style="position:fixed;inset:0;z-index:9">
 const t3 = Date.now();
 out.t3 = await clickEl(page.getByRole('button', { name: 'Avaa' }), 2000).catch((e) => e.message.split('\n')[0]);
 out.t3ms = Date.now() - t3;
+// 4
+S.init({ base: B, ui, out: '$T/o4', year: 2026 });
+await page.goto('about:blank');
+await page.goto(B + '#front');
+await S.stepFront(null, page);
+out.t4err = await S.stepMessages(null, page).then(() => '', (e) => e.message.split('\n')[0]);
+out.t4types = S.rows().map((r) => r.type).join('|');
+out.t4texts = S.rows().map((r) => readFileSync('$T/o4/' + r.file, 'utf8').trim()).join('|');
 console.log(JSON.stringify(out));
 await b.close();
 JS
@@ -95,5 +111,8 @@ v() { jq -r ".$1" <<<"$res"; }
 [[ "$(v t2failed)" == 1 && "$(v t2steps)" == "STEPS stepFront=OK stepPayments=FAIL stepTasks=OK" && "$(v t2tasks)" == "Tehtävälista" ]] \
   && pass "2. failed payments step: tasks still read, every step reported" \
   || fail "2. failed=$(v t2failed) steps='$(v t2steps)' tasks='$(v t2tasks)'"
+[[ -z "$(v t4err)" && "$(v t4types)" == "Aihe 1|Aihe 2|Aihe 4" && "$(v t4texts)" == "Viesti 1|Viesti 2|Viesti 4" ]] \
+  && pass "4. one link per message row, the list reached by its tabs: 3 messages" \
+  || fail "4. err='$(v t4err)' types='$(v t4types)' texts='$(v t4texts)'"
 [[ "$(v t3)" == gone && "$(v t3ms)" -lt 10000 ]] && pass "3. a control gone during its click is not DOM-clicked" || fail "3. $(v t3) in $(v t3ms) ms"
 finish

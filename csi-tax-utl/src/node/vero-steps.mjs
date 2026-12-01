@@ -252,25 +252,38 @@ async function stepArchive(ctx, page) {
   await pdfRows(ctx, page, page.locator(`${UI.selectors.main} a`).filter({ hasText: rx }), 'archive');
 }
 
-async function stepMessages(ctx, page) {
+// messageRows: the messages list, reached from the front page by its tabs
+// (never a history back: run 2026-12-01 16:34Z went back from a message to
+// a shorter list, and link 8 of the first count was past its end); one row
+// per message, the innermost rows that hold a link.
+async function messageRows(page) {
   await home(page);
   await counted(page, () => click(page, UI.tabs.contact));
   await go(page, UI.links.messages);
-  const n = await page.locator(`${UI.selectors.main} tr a`).count();
+  return page.locator(`${UI.selectors.main} tr:not(:has(tr))`).filter({ has: page.locator('a') });
+}
+
+async function stepMessages(ctx, page) {
+  let list = await messageRows(page);
+  const n = await list.count();
+  let away = false;
   for (let i = 0; i < n; i++) {
-    const link = page.locator(`${UI.selectors.main} tr a`).nth(i);
+    if (away) { list = await messageRows(page); away = false; }
+    const now = await list.count();
+    if (i >= now) throw new Error(`the messages list has ${now} rows, ${n} at the start`);
+    const link = list.nth(i).locator('a').first();
     const td = await rowCells(link);
     const arrival = arrivalDate(td.join(' '));
     if (!inYear(arrival, YEAR)) continue;
     const title = (await link.innerText()).trim();
-    await clickEl(link, 5000, UI.forbidden_clicks);
-    await page.waitForLoadState('networkidle').catch(() => {});
-    const text = await mainText(page);
+    const before = sha256(await mainText(page).catch(() => ''));
+    away = true;
+    await counted(page, () => clickEl(link, 5000, UI.forbidden_clicks));
+    const text = await changedText(page, before);
+    if (text === null) throw new Error(`message row ${i + 1}: the page did not change in 15 s`);
     const sum = sha256(text);
     rows.push({ arrival_date: arrival, kind: 'message', type: title, file: save('msg', `${sum.slice(0, 16)}.txt`, text),
       sha256: sum, due_date: dueDate(text), category: 'msgs' });
-    await page.goBack();
-    await page.waitForLoadState('networkidle').catch(() => {});
   }
 }
 
@@ -374,6 +387,6 @@ export async function runFetch({ ctx, page, ui, base, year, out, logFn, record =
 
 // for vero-steps.tst.sh only: the steps on a local fixture.
 export const _test = {
-  init({ base, ui, out, logFn = () => {}, record = false }) { BASE = base; UI = ui; OUT = out; rows = []; log = logFn; DEPTH = 0; FRONT_URL = null; RECORD = record; SHAPES = 0; STEP = 'test'; },
-  stepFront, stepBalance, stepPayments, stepTasks, runSteps, rows: () => rows, home, depth: () => DEPTH, setDepth: (n) => { DEPTH = n; },
+  init({ base, ui, out, logFn = () => {}, record = false, year = 2026 }) { BASE = base; YEAR = year; UI = ui; OUT = out; rows = []; log = logFn; DEPTH = 0; FRONT_URL = null; RECORD = record; SHAPES = 0; STEP = 'test'; },
+  stepFront, stepBalance, stepMessages, stepPayments, stepTasks, runSteps, rows: () => rows, home, depth: () => DEPTH, setDepth: (n) => { DEPTH = n; },
 };
