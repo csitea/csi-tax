@@ -145,6 +145,11 @@ The messages step opens one link per list row (a row may hold more than
 one) and gets back to the list by its tabs before the next row, never by
 a history back; a list that has shrunk meanwhile FAILs the step (the 16:34Z
 run went back to a 3-row list and waited on its link 8).
+In the decisions lists (inbox, archive) a row whose document does not open
+within 30 s is logged as `MISS <list> row <n>`, with how the click went in
+(`click: clicked`, `dom-clicked` or `gone`), and the next rows still run;
+the step then FAILs with the count (the 15:33Z run lost the whole inbox to
+one row).
 
 A run drives the tab of the window that is logged in. The session's own tab is
 only the first choice: if that tab is closed or logged out (run 11, 2026-11-24:

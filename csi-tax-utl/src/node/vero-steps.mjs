@@ -190,17 +190,26 @@ async function rowCells(link) {
   return link.locator('xpath=ancestor::tr[1]/td').allInnerTexts();
 }
 
+// RETRIEVE_MS: how long a row link may take to hand over its document.
+let RETRIEVE_MS = 30000;
+
 // pdfRows: every row link of a decisions list whose arrival date is in YEAR.
-// A list with no row at all is a failure (run 5 said OK with 0 rows).
+// A list with no row at all is a failure (run 5 said OK with 0 rows). A row
+// whose document does not open is logged and the next rows still run; the
+// step then FAILs with the count (run 2026-12-01 15:33Z: one row lost the
+// whole inbox).
 async function pdfRows(ctx, page, links, source) {
   await links.first().waitFor({ timeout: 15000 }).catch(() => { throw new Error(`no ${source} rows found`); });
   const n = await links.count();
+  let missed = 0;
   for (let i = 0; i < n; i++) {
     const link = links.nth(i);
     const td = await rowCells(link);
     const arrival = arrivalDate(td[0] ?? '');
     if (!inYear(arrival, YEAR)) continue;
-    const buf = await retrieveDoc(ctx, page, link, UI.forbidden_clicks, UI.selectors.retrieve_url);
+    const buf = await retrieveDoc(ctx, page, link, UI.forbidden_clicks, UI.selectors.retrieve_url, RETRIEVE_MS)
+      .catch((e) => { missed++; log(`MISS ${source} row ${i + 1}: ${e.message.split('\n')[0]}`); return null; });
+    if (!buf) continue;
     if (!isPdf(buf)) { log(`not a PDF, skipped: ${source} row ${i + 1}`); continue; }
     const sum = sha256(buf);
     if (rows.some((r) => r.sha256 === sum)) continue;
@@ -209,6 +218,7 @@ async function pdfRows(ctx, page, links, source) {
       file: save('pdf', `${sum.slice(0, 16)}.pdf`, buf), sha256: sum,
       due_date: dueDate(td.join(' ')), category: driveCategory('document', type) });
   }
+  if (missed) throw new Error(`${missed} of ${n} ${source} row(s) not fetched (MISS lines)`);
 }
 
 async function stepFront(ctx, page) {
@@ -375,7 +385,7 @@ async function runSteps(ctx, page, steps) {
 // and returns 0, or 3 when a step failed.
 export async function runFetch({ ctx, page, ui, base, year, out, logFn, record = false }) {
   RECORD = !!record; SHAPES = 0;
-  BASE = base; YEAR = year; OUT = out; UI = ui; rows = []; log = logFn; DEPTH = 0; FRONT_URL = null;
+  BASE = base; YEAR = year; OUT = out; UI = ui; rows = []; log = logFn; DEPTH = 0; FRONT_URL = null; RETRIEVE_MS = 30000;
   if (LIVE && !LIVE.isClosed()) page = LIVE;
   else if (page.isClosed()) page = await livePage(ctx, page, ui, base);
   const steps = Object.entries({ stepFront, stepBalance, stepInbox, stepArchive, stepMessages, stepPayments, stepTasks });
@@ -387,6 +397,6 @@ export async function runFetch({ ctx, page, ui, base, year, out, logFn, record =
 
 // for vero-steps.tst.sh only: the steps on a local fixture.
 export const _test = {
-  init({ base, ui, out, logFn = () => {}, record = false, year = 2026 }) { BASE = base; YEAR = year; UI = ui; OUT = out; rows = []; log = logFn; DEPTH = 0; FRONT_URL = null; RECORD = record; SHAPES = 0; STEP = 'test'; },
-  stepFront, stepBalance, stepMessages, stepPayments, stepTasks, runSteps, rows: () => rows, home, depth: () => DEPTH, setDepth: (n) => { DEPTH = n; },
+  init({ base, ui, out, logFn = () => {}, record = false, year = 2026, retrieveMs = 30000 }) { BASE = base; YEAR = year; RETRIEVE_MS = retrieveMs; UI = ui; OUT = out; rows = []; log = logFn; DEPTH = 0; FRONT_URL = null; RECORD = record; SHAPES = 0; STEP = 'test'; },
+  stepFront, stepBalance, stepInbox, stepMessages, stepPayments, stepTasks, runSteps, rows: () => rows, home, depth: () => DEPTH, setDepth: (n) => { DEPTH = n; },
 };

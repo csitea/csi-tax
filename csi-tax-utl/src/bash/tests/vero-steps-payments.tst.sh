@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #------------------------------------------------------------------------------
-# Test suite for stepPayments, stepMessages, stepTasks and the step loop of
+# Test suite for stepInbox, stepPayments, stepMessages, stepTasks and the step loop of
 # src/node/vero-steps.mjs, and clickEl of vero-click.mjs, in a headless
 # Playwright Firefox on a local fake OmaVero (ctx.route): no network.
 # The live runs of 2026-12-01 (csitea dc7c9c9a) are the cases:
@@ -15,6 +15,9 @@
 #   4. stepMessages takes one link per row and gets back to the list by
 #      its tabs: 3 messages of the year from 4 rows of 2 links each
 #      (16:34Z: link 8 of the first count, past the end of a 3-row list)
+#   5. An inbox row whose document never opens is logged (MISS) and the
+#      other rows are still fetched; the step FAILs with the count
+#      (15:33Z: one row stopped the whole run)
 # Needs the module's playwright and its firefox build; without them it
 # prints SKIP, which the fast tier counts as a failure.
 #------------------------------------------------------------------------------
@@ -37,7 +40,10 @@ function render() {
   const h = location.hash || '#front', m = document.getElementById('m');
   if (h === '#front') m.innerHTML = '<p>Etusivu</p><a href="#payments">Suoritetut maksut ja palautukset</a>';
   if (h === '#tasks') m.innerHTML = '<p>Tehtävälista</p>';
-  if (h === '#contact') m.innerHTML = '<p>Yhteydenpito</p><a href="#messages">Avaa viestit</a>';
+  if (h === '#contact') m.innerHTML = '<p>Yhteydenpito</p><a href="#messages">Avaa viestit</a><a href="#inbox">Avaa päätökset ja kirjeet</a>';
+  if (h === '#inbox') m.innerHTML = '<p>Postilaatikko</p><table><tbody>' + [1, 2, 3].map((k) =>
+    '<tr><td>' + k + '.10.2026</td><td>Päätös</td><td>Tulovero</td><td>2025</td><td><a data-linkid="Dc-f-' + k + '" href="'
+    + (k === 2 ? '#inbox' : '/Retrieve/' + k) + '">Asiakirja ' + k + ' (pdf)</a></td></tr>').join('') + '</tbody></table>';
   if (h === '#messages') m.innerHTML = '<p>Viestit</p><table><tbody>' + [[1, '2026'], [2, '2026'], [3, '2025'], [4, '2026']].map(([k, y]) =>
     '<tr><td>' + k + '.11.' + y + '</td><td><a href="#msg/' + k + '">Aihe ' + k + '</a></td><td><a href="#att/' + k + '">Liite</a></td></tr>').join('') + '</tbody></table>';
   if (h.startsWith('#msg/')) m.innerHTML = '<p>Viesti ' + h.split('/')[1] + '</p>';
@@ -63,6 +69,8 @@ const ctx = await b.newContext();
 const hits = [];
 await ctx.route('https://omavero.test/dl/**', (r) => { hits.push(new URL(r.request().url()).pathname);
   r.fulfill({ contentType: 'text/csv', headers: { 'Content-Disposition': 'attachment; filename=t.csv' }, body: 'csv ' + r.request().url() }); });
+await ctx.route('https://omavero.test/Retrieve/**', (r) => r.fulfill({ contentType: 'application/pdf',
+  headers: { 'Content-Disposition': 'attachment; filename=d.pdf' }, body: '%PDF-1.4 fixture ' + r.request().url() }));
 await ctx.route('https://omavero.test/', (r) => r.fulfill({ contentType: 'text/html; charset=utf-8', body: readFileSync('$T/site.html', 'utf8') }));
 const page = await ctx.newPage();
 const out = {};
@@ -96,6 +104,14 @@ await S.stepFront(null, page);
 out.t4err = await S.stepMessages(null, page).then(() => '', (e) => e.message.split('\n')[0]);
 out.t4types = S.rows().map((r) => r.type).join('|');
 out.t4texts = S.rows().map((r) => readFileSync('$T/o4/' + r.file, 'utf8').trim()).join('|');
+// 5
+const l5 = [];
+S.init({ base: B, ui, out: '$T/o5', year: 2026, retrieveMs: 2000, logFn: (l) => l5.push(l) });
+await page.goto(B + '#front');
+await S.stepFront(null, page);
+out.t5err = await S.stepInbox(ctx, page).then(() => '', (e) => e.message.split('\n')[0]);
+out.t5rows = S.rows().length;
+out.t5miss = l5.filter((l) => l.startsWith('MISS')).map((l) => l.replace(/ within .*/, '')).join('|');
 console.log(JSON.stringify(out));
 await b.close();
 JS
@@ -114,5 +130,8 @@ v() { jq -r ".$1" <<<"$res"; }
 [[ -z "$(v t4err)" && "$(v t4types)" == "Aihe 1|Aihe 2|Aihe 4" && "$(v t4texts)" == "Viesti 1|Viesti 2|Viesti 4" ]] \
   && pass "4. one link per message row, the list reached by its tabs: 3 messages" \
   || fail "4. err='$(v t4err)' types='$(v t4types)' texts='$(v t4texts)'"
+[[ "$(v t5err)" == "1 of 3 inbox row(s) not fetched (MISS lines)" && "$(v t5rows)" == 2 && "$(v t5miss)" == 'MISS inbox row 2: no document opened for "Asiakirja 2 (pdf)"' ]] \
+  && pass "5. an inbox row that opens nothing: logged, the other 2 rows fetched, step FAILs" \
+  || fail "5. err='$(v t5err)' rows=$(v t5rows) miss='$(v t5miss)'"
 [[ "$(v t3)" == gone && "$(v t3ms)" -lt 10000 ]] && pass "3. a control gone during its click is not DOM-clicked" || fail "3. $(v t3) in $(v t3ms) ms"
 finish

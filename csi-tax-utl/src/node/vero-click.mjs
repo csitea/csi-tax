@@ -164,8 +164,9 @@ export async function retrieveDoc(ctx, page, link, forbidden, retrieveMark, time
   page.on('download', onDl);
   ctx.on('page', onPage);
   const mine = () => ctx.pages().filter((p) => !before.has(p));
+  let how = '';
   try {
-    await clickEl(link, 5000, forbidden);
+    how = await clickEl(link, 5000, forbidden);
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
       if (dl) {
@@ -182,7 +183,7 @@ export async function retrieveDoc(ctx, page, link, forbidden, retrieveMark, time
       }
       await page.waitForTimeout(250);
     }
-    throw new Error(`no document opened for "${label}" within ${timeoutMs} ms`);
+    throw new Error(`no document opened for "${label}" within ${timeoutMs} ms (click: ${how})`);
   } finally {
     page.off('download', onDl);
     ctx.off('page', onPage);
