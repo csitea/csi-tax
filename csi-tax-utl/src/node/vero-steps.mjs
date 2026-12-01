@@ -52,7 +52,7 @@ function save(sub, name, buf) {
 // chevron-tolerant role name, then exact visible text); forbidden labels
 // are refused before any lookup.
 async function click(page, name, opts = {}) {
-  await clickControl(page, name, UI.forbidden_clicks, opts.timeoutMs || 30000, { busy: UI.selectors.busy, ...opts });
+  return clickControl(page, name, UI.forbidden_clicks, opts.timeoutMs || 30000, { busy: UI.selectors.busy, ...opts });
 }
 
 // DEPTH: the history entries the run's own clicks made since it last stood
@@ -82,6 +82,21 @@ async function changedText(page, before, ms = 15000) {
     if (sha256(t) !== before && t === last) return t;
     last = sha256(t) !== before ? t : null;
     await page.waitForTimeout(500);
+  }
+  return null;
+}
+
+// quiet: the main text once it held still for holdMs, or null after ms.
+// OmaVero swaps a view in late: the old view stays for seconds after the
+// click returned (run 2026-12-01 18:25 local: front.txt was the tasks view,
+// tasks.txt the front view).
+async function quiet(page, holdMs = 1500, ms = 30000) {
+  const end = Date.now() + ms;
+  let last = null, since = Date.now();
+  while (Date.now() < end) {
+    const t = await mainText(page).catch(() => '');
+    if (t !== last) { last = t; since = Date.now(); } else if (Date.now() - since >= holdMs) return t;
+    await page.waitForTimeout(250);
   }
   return null;
 }
@@ -141,7 +156,16 @@ async function home(page) {
   // never a start-URL reload, and back in history only over the run's own
   // clicks, each step checked to stay on the OmaVero host (run 10 went back
   // past OmaVero into the bank login chain and ended the login).
-  const tab = () => click(page, UI.tabs.front, { skipSelected: true, timeoutMs: 5000 }).then(() => true, () => false);
+  // a clicked tab: wait for its view to come in, or the step reads the
+  // view it left (run 2026-12-01 18:25 local: stepFront saved the tasks view)
+  const tab = async () => {
+    const before = sha256(await mainText(page).catch(() => ''));
+    const how = await click(page, UI.tabs.front, { skipSelected: true, timeoutMs: 5000 }).catch(() => null);
+    if (!how) return false;
+    if (how !== 'selected') await changedText(page, before, 5000);
+    await quiet(page);
+    return true;
+  };
   if (await tab()) { DEPTH = 0; return; }
   if (FRONT_URL && sameHost(FRONT_URL)) {
     await page.goto(FRONT_URL).catch(() => {});
@@ -211,9 +235,14 @@ async function pdfRows(ctx, page, links, source) {
     const td = await rowCells(link);
     const arrival = arrivalDate(td[0] ?? '');
     if (!inYear(arrival, YEAR)) continue;
-    const buf = await retrieveDoc(ctx, page, link, UI.forbidden_clicks, UI.selectors.retrieve_url, RETRIEVE_MS)
+    // the list redrawn after the last row: click only once it holds still
+    // (run 2026-12-01 18:25 local: every even row MISS after a DOM click)
+    await quiet(page, 1000, RETRIEVE_MS);
+    const info = {};
+    const buf = await retrieveDoc(ctx, page, link, UI.forbidden_clicks, UI.selectors.retrieve_url, RETRIEVE_MS, info)
       .catch((e) => { missed++; log(`MISS ${source} row ${i + 1}: ${e.message.split('\n')[0]}`); return null; });
     if (!buf) continue;
+    log(`GOT ${source} row ${i + 1} (click: ${info.how})`);
     if (!isPdf(buf)) { log(`not a PDF, skipped: ${source} row ${i + 1}`); continue; }
     const sum = sha256(buf);
     if (rows.some((r) => r.sha256 === sum)) continue;
@@ -269,12 +298,14 @@ async function stepArchive(ctx, page) {
 // messageRows: the messages list, reached from the front page by its tabs
 // (never a history back: run 2026-12-01 16:34Z went back from a message to
 // a shorter list, and link 8 of the first count was past its end); one row
-// per message, the innermost rows that hold a link.
+// per message, the innermost rows that hold a link and 3 or more cells (run
+// 2026-12-01 18:25 local: a 1-cell layout row, link "Kaikki toiminnot",
+// was taken for a message and the count went from 17 to 5).
 async function messageRows(page) {
   await home(page);
   await counted(page, () => click(page, UI.tabs.contact));
   await go(page, UI.links.messages);
-  return page.locator(`${UI.selectors.main} tr:not(:has(tr))`).filter({ has: page.locator('a') });
+  return page.locator(`${UI.selectors.main} tr:not(:has(tr)):has(td:nth-of-type(3))`).filter({ has: page.locator('a') });
 }
 
 async function stepMessages(ctx, page) {
@@ -318,7 +349,10 @@ async function stepPayments(ctx, page) {
   await findControl(page, UI.links.payments_csv, UI.forbidden_clicks);
   const links = csvLinks(page);
   const today = new Date().toISOString().slice(0, 10);
-  for (let i = 0; i < await links.count(); i++) {
+  // counted once (run 2026-12-01 18:25 local: 2 links on the page, yet the
+  // count read again after the 2nd download led to a 3rd click, a timeout)
+  const n = await links.count();
+  for (let i = 0; i < n; i++) {
     const [dl] = await Promise.all([page.waitForEvent('download'), clickEl(links.nth(i), 5000, UI.forbidden_clicks)]);
     const p = join(OUT, 'csv', `payments-${i + 1}.csv`);
     mkdirSync(join(OUT, 'csv'), { recursive: true, mode: 0o700 });

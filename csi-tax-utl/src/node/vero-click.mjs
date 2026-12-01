@@ -159,7 +159,8 @@ export async function pageState(page) {
 // Retrieve URL (its URL is read over the same login), a download, or the
 // main page itself going to the Retrieve URL (then it goes back). It closes
 // only the tabs its own click opened, never the main page or another tab.
-export async function retrieveDoc(ctx, page, link, forbidden, retrieveMark, timeoutMs = 30000) {
+// info.how: how the row was clicked (clickEl), for the GOT log line.
+export async function retrieveDoc(ctx, page, link, forbidden, retrieveMark, timeoutMs = 30000, info = {}) {
   const label = (await link.innerText()).trim();
   if (isForbiddenLabel(label, forbidden)) throw new Error(`refused forbidden click: ${label}`);
   const before = new Set(ctx.pages());
@@ -172,6 +173,7 @@ export async function retrieveDoc(ctx, page, link, forbidden, retrieveMark, time
   let how = '';
   try {
     how = await clickEl(link, 5000, forbidden);
+    info.how = how;
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
       if (dl) {

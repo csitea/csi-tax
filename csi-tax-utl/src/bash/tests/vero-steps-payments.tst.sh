@@ -24,6 +24,13 @@
 #      none read as a row of another year while the list is away
 #   7. A tasks tab that does not change the view FAILs stepTasks (17:56Z:
 #      tasks.txt was the front page, and the step said OK)
+#   8. A tab whose view comes in late (1.5 s): stepFront saves the front
+#      view and stepTasks the tasks view (18:25 local: front.txt was the
+#      tasks view, tasks.txt the front view)
+#   9. A CSV link drawn twice for a moment after a download: 2 downloads,
+#      no 3rd click (18:25 local: 2 links, a 3rd click, a timeout)
+#   10. A 1-cell layout row with a link and a date is no message (18:25
+#      local: "Kaikki toiminnot" saved as a message, 17 rows then 5)
 # Needs the module's playwright and its firefox build; without them it
 # prints SKIP, which the fast tier counts as a failure.
 #------------------------------------------------------------------------------
@@ -43,7 +50,9 @@ cat >"$T/site.html" <<'HTML'
 <script>
 const L = 'Lataa tiedostona (csv)';
 function render() {
+  if (window.SLOW && !window.NOW) { setTimeout(() => { window.NOW = 1; render(); window.NOW = 0; }, 1500); return; }
   const h = location.hash || '#front', m = document.getElementById('m');
+  document.querySelectorAll('[role=tab]').forEach((t) => t.setAttribute('aria-selected', String(t.getAttribute('href') === h)));
   if (h === '#front') m.innerHTML = '<p>Etusivu</p><a href="#payments">Suoritetut maksut ja palautukset</a>';
   if (h === '#tasks') m.innerHTML = '<p>Tehtävälista</p>';
   if (h === '#contact') m.innerHTML = '<p>Yhteydenpito</p><a href="#messages">Avaa viestit</a><a href="#inbox">Avaa päätökset ja kirjeet</a>';
@@ -52,13 +61,17 @@ function render() {
     + (k === 2 && !window.WIPE ? '#inbox' : '/Retrieve/' + k) + '">Asiakirja ' + k + ' (pdf)</a></td></tr>').join('') + '</tbody></table>';
   if (h === '#inbox' && window.WIPE) m.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setTimeout(() => {
     m.innerHTML = '<p>Postilaatikko</p>'; setTimeout(render, 3000); }, 0)));
-  if (h === '#messages') m.innerHTML = '<p>Viestit</p><table><tbody>' + [[1, '2026'], [2, '2026'], [3, '2025'], [4, '2026']].map(([k, y]) =>
+  if (h === '#messages') m.innerHTML = '<p>Viestit</p>' + (window.LAYOUT ? '<table><tr><td><a href="#all">Kaikki toiminnot</a> 2.11.2026</td></tr></table>' : '') + '<table><tbody>' + [[1, '2026'], [2, '2026'], [3, '2025'], [4, '2026']].map(([k, y]) =>
     '<tr><td>' + k + '.11.' + y + '</td><td><a href="#msg/' + k + '">Aihe ' + k + '</a></td><td><a href="#att/' + k + '">Liite</a></td></tr>').join('') + '</tbody></table>';
   if (h.startsWith('#msg/')) m.innerHTML = '<p>Viesti ' + h.split('/')[1] + '</p>';
   if (h.startsWith('#att/')) m.innerHTML = '<p>Liitesivu ' + h.split('/')[1] + '</p>';
   if (h === '#payments') m.innerHTML = '<p>Maksut</p>'
     + '<a href="/dl/1.csv"><span>' + L + '</span></a><a href="/dl/2.csv"><i></i><span>' + L + '</span></a>'
     + '<div style="display:none"><a href="/dl/9.csv"><span>' + L + '</span></a></div>';
+  if (h === '#payments' && window.GHOST) m.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => {
+    const g = document.createElement('a'); g.href = '/dl/3.csv'; g.innerHTML = '<span>' + L + '</span>'; m.append(g);
+    setTimeout(() => g.remove(), 3000); }));
+  if (h === '#all') m.innerHTML = '<p>Kaikki toiminnot</p>';
 }
 window.onhashchange = render; render();
 </script></body></html>
@@ -143,6 +156,33 @@ await page.goto(B + '#front');
 await page.evaluate(() => document.querySelector('a[href="#tasks"]').setAttribute('href', '#front'));
 await S.stepFront(null, page);
 out.t7err = await S.stepTasks(null, page).then(() => '', (e) => e.message.split('\n')[0]);
+// 8
+S.init({ base: B, ui, out: '$T/o8' });
+await page.goto('about:blank');
+await page.goto(B + '#tasks');
+await page.evaluate(() => { window.SLOW = 1; });
+await S.stepFront(null, page);
+out.t8tasksErr = await S.stepTasks(null, page).then(() => '', (e) => e.message.split('\n')[0]);
+const txt = (f) => { try { return readFileSync(f, 'utf8'); } catch { return 'none'; } };
+out.t8front = /Etusivu/.test(txt('$T/o8/pages/front.txt')) && !/Tehtävälista/.test(txt('$T/o8/pages/front.txt'));
+out.t8tasks = /Tehtävälista/.test(txt('$T/o8/pages/tasks.txt')) && !/Etusivu/.test(txt('$T/o8/pages/tasks.txt'));
+// 9
+hits.length = 0;
+S.init({ base: B, ui, out: '$T/o9' });
+await page.goto('about:blank');
+await page.goto(B + '#front');
+await page.evaluate(() => { window.GHOST = 1; });
+await S.stepFront(null, page);
+out.t9err = await S.stepPayments(null, page).then(() => '', (e) => e.message.split('\n')[0]);
+out.t9hits = hits.join(',');
+// 10
+S.init({ base: B, ui, out: '$T/o10', year: 2026 });
+await page.goto('about:blank');
+await page.goto(B + '#front');
+await page.evaluate(() => { window.LAYOUT = 1; });
+await S.stepFront(null, page);
+out.t10err = await S.stepMessages(null, page).then(() => '', (e) => e.message.split('\n')[0]);
+out.t10types = S.rows().map((r) => r.type).join('|');
 console.log(JSON.stringify(out));
 await b.close();
 JS
@@ -172,4 +212,13 @@ v() { jq -r ".$1" <<<"$res"; }
   || fail "6. err='$(v t6err)' rows=$(v t6rows) miss=$(v t6miss)"
 [[ "$(v t7err)" == 'clicked "Tehtävät" but the page did not change in 15 s' ]] \
   && pass "7. a tasks tab that changes nothing FAILs stepTasks" || fail "7. err='$(v t7err)'"
+[[ -z "$(v t8tasksErr)" && "$(v t8front)" == true && "$(v t8tasks)" == true ]] \
+  && pass "8. a view that comes in late: front.txt is the front, tasks.txt the tasks" \
+  || fail "8. err='$(v t8tasksErr)' front=$(v t8front) tasks=$(v t8tasks)"
+[[ -z "$(v t9err)" && "$(v t9hits)" == "/dl/1.csv,/dl/2.csv" ]] \
+  && pass "9. a CSV link drawn twice for a moment: 2 downloads, no 3rd click" \
+  || fail "9. err='$(v t9err)' hits=$(v t9hits)"
+[[ -z "$(v t10err)" && "$(v t10types)" == "Aihe 1|Aihe 2|Aihe 4" ]] \
+  && pass "10. a 1-cell layout row is no message: 3 messages" \
+  || fail "10. err='$(v t10err)' types='$(v t10types)'"
 finish
