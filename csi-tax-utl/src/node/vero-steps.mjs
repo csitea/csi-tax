@@ -204,6 +204,10 @@ async function pdfRows(ctx, page, links, source) {
   let missed = 0;
   for (let i = 0; i < n; i++) {
     const link = links.nth(i);
+    // a list still redrawing after the last row has no cells to read yet:
+    // wait for the row, or it would pass as a row of another year
+    const there = await link.waitFor({ state: 'attached', timeout: RETRIEVE_MS }).then(() => true, () => false);
+    if (!there) { missed++; log(`MISS ${source} row ${i + 1}: not on the page within ${RETRIEVE_MS} ms`); continue; }
     const td = await rowCells(link);
     const arrival = arrivalDate(td[0] ?? '');
     if (!inYear(arrival, YEAR)) continue;
@@ -326,10 +330,11 @@ async function stepPayments(ctx, page) {
   }
 }
 
+// stepTasks: OK only when the tasks tab changed the view (run 2026-12-01
+// 17:56Z saved the front page as tasks.txt and said OK).
 async function stepTasks(ctx, page) {
   await home(page);
-  await counted(page, () => click(page, UI.tabs.tasks));
-  save('pages', 'tasks.txt', await mainText(page));
+  save('pages', 'tasks.txt', await go(page, UI.tabs.tasks));
 }
 
 // the labels each step clicks, for the diagnostics of the next steps

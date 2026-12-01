@@ -18,6 +18,12 @@
 #   5. An inbox row whose document never opens is logged (MISS) and the
 #      other rows are still fetched; the step FAILs with the count
 #      (15:33Z: one row stopped the whole run)
+#   3b. A control only away for a while (its list redraws) is DOM-clicked
+#      once it is back (17:56Z: 'gone' at once lost every second inbox row)
+#   6. An inbox list that redraws after each opened row: every row fetched,
+#      none read as a row of another year while the list is away
+#   7. A tasks tab that does not change the view FAILs stepTasks (17:56Z:
+#      tasks.txt was the front page, and the step said OK)
 # Needs the module's playwright and its firefox build; without them it
 # prints SKIP, which the fast tier counts as a failure.
 #------------------------------------------------------------------------------
@@ -43,7 +49,9 @@ function render() {
   if (h === '#contact') m.innerHTML = '<p>Yhteydenpito</p><a href="#messages">Avaa viestit</a><a href="#inbox">Avaa päätökset ja kirjeet</a>';
   if (h === '#inbox') m.innerHTML = '<p>Postilaatikko</p><table><tbody>' + [1, 2, 3].map((k) =>
     '<tr><td>' + k + '.10.2026</td><td>Päätös</td><td>Tulovero</td><td>2025</td><td><a data-linkid="Dc-f-' + k + '" href="'
-    + (k === 2 ? '#inbox' : '/Retrieve/' + k) + '">Asiakirja ' + k + ' (pdf)</a></td></tr>').join('') + '</tbody></table>';
+    + (k === 2 && !window.WIPE ? '#inbox' : '/Retrieve/' + k) + '">Asiakirja ' + k + ' (pdf)</a></td></tr>').join('') + '</tbody></table>';
+  if (h === '#inbox' && window.WIPE) m.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setTimeout(() => {
+    m.innerHTML = '<p>Postilaatikko</p>'; setTimeout(render, 3000); }, 0)));
   if (h === '#messages') m.innerHTML = '<p>Viestit</p><table><tbody>' + [[1, '2026'], [2, '2026'], [3, '2025'], [4, '2026']].map(([k, y]) =>
     '<tr><td>' + k + '.11.' + y + '</td><td><a href="#msg/' + k + '">Aihe ' + k + '</a></td><td><a href="#att/' + k + '">Liite</a></td></tr>').join('') + '</tbody></table>';
   if (h.startsWith('#msg/')) m.innerHTML = '<p>Viesti ' + h.split('/')[1] + '</p>';
@@ -94,8 +102,14 @@ out.t2tasks = (() => { try { return readFileSync('$T/o2/pages/tasks.txt', 'utf8'
 await page.setContent('<div id="cover" style="position:fixed;inset:0;z-index:9"></div><button onclick="window.dom=1">Avaa</button>'
   + '<script>setTimeout(() => document.querySelector("button").remove(), 500)</script>');
 const t3 = Date.now();
-out.t3 = await clickEl(page.getByRole('button', { name: 'Avaa' }), 2000).catch((e) => e.message.split('\n')[0]);
+out.t3 = await clickEl(page.getByRole('button', { name: 'Avaa' }), 2000, null, 1000).catch((e) => e.message.split('\n')[0]);
 out.t3ms = Date.now() - t3;
+// 3b
+await page.setContent('<div id="cover" style="position:fixed;inset:0;z-index:9"></div><div id="box"><button onclick="window.dom=1">Avaa</button></div>'
+  + '<script>setTimeout(() => { const b = document.querySelector("button"); b.remove();'
+  + ' setTimeout(() => document.getElementById("box").append(b), 3000); }, 500)</script>');
+out.t3b = await clickEl(page.getByRole('button', { name: 'Avaa' }), 2000, null, 5000).catch((e) => e.message.split('\n')[0]);
+out.t3bdom = await page.evaluate(() => window.dom === 1);
 // 4
 S.init({ base: B, ui, out: '$T/o4', year: 2026 });
 await page.goto('about:blank');
@@ -112,6 +126,23 @@ await S.stepFront(null, page);
 out.t5err = await S.stepInbox(ctx, page).then(() => '', (e) => e.message.split('\n')[0]);
 out.t5rows = S.rows().length;
 out.t5miss = l5.filter((l) => l.startsWith('MISS')).map((l) => l.replace(/ within .*/, '')).join('|');
+// 6
+const l6 = [];
+S.init({ base: B, ui, out: '$T/o6', year: 2026, retrieveMs: 10000, logFn: (l) => l6.push(l) });
+await page.goto('about:blank');
+await page.goto(B + '#front');
+await page.evaluate(() => { window.WIPE = 1; });
+await S.stepFront(null, page);
+out.t6err = await S.stepInbox(ctx, page).then(() => '', (e) => e.message.split('\n')[0]);
+out.t6rows = S.rows().length;
+out.t6miss = l6.filter((l) => l.startsWith('MISS')).length;
+// 7
+S.init({ base: B, ui, out: '$T/o7' });
+await page.goto('about:blank');
+await page.goto(B + '#front');
+await page.evaluate(() => document.querySelector('a[href="#tasks"]').setAttribute('href', '#front'));
+await S.stepFront(null, page);
+out.t7err = await S.stepTasks(null, page).then(() => '', (e) => e.message.split('\n')[0]);
 console.log(JSON.stringify(out));
 await b.close();
 JS
@@ -134,4 +165,11 @@ v() { jq -r ".$1" <<<"$res"; }
   && pass "5. an inbox row that opens nothing: logged, the other 2 rows fetched, step FAILs" \
   || fail "5. err='$(v t5err)' rows=$(v t5rows) miss='$(v t5miss)'"
 [[ "$(v t3)" == gone && "$(v t3ms)" -lt 10000 ]] && pass "3. a control gone during its click is not DOM-clicked" || fail "3. $(v t3) in $(v t3ms) ms"
+[[ "$(v t3b)" == dom-clicked && "$(v t3bdom)" == true ]] && pass "3b. a control back on the page in time is DOM-clicked" \
+  || fail "3b. $(v t3b) dom=$(v t3bdom)"
+[[ -z "$(v t6err)" && "$(v t6rows)" == 3 && "$(v t6miss)" == 0 ]] \
+  && pass "6. an inbox list that redraws after each row: all 3 rows fetched" \
+  || fail "6. err='$(v t6err)' rows=$(v t6rows) miss=$(v t6miss)"
+[[ "$(v t7err)" == 'clicked "Tehtävät" but the page did not change in 15 s' ]] \
+  && pass "7. a tasks tab that changes nothing FAILs stepTasks" || fail "7. err='$(v t7err)'"
 finish

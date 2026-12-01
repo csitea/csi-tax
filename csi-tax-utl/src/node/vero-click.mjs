@@ -117,10 +117,11 @@ export async function clickControl(page, name, forbidden, timeoutMs, opts = {}) 
 }
 
 // clickEl: a mouse click, or after clickMs (default 5 s) a DOM click event
-// on the same element, if it is still on the page ('gone' if not). Every click of the fetch goes through here; with a
+// on the same element, once it is on the page again within backMs ('gone'
+// if not). Every click of the fetch goes through here; with a
 // forbidden list, the element's text and each line of it are checked
 // first, so no click of either kind lands on a forbidden control.
-export async function clickEl(loc, clickMs = 5000, forbidden = null) {
+export async function clickEl(loc, clickMs = 5000, forbidden = null, backMs = 30000) {
   if (forbidden) {
     const text = (await loc.innerText().catch(() => '')).trim();
     const bad = [...text.split(/\n+/).map((l) => l.trim()), text].find((l) => l && isForbiddenLabel(l, forbidden));
@@ -135,7 +136,11 @@ export async function clickEl(loc, clickMs = 5000, forbidden = null) {
     // left the page while the mouse click waited, and the DOM click then
     // waited 30 s for an element that never came back): no DOM click; the
     // caller's own check (changed view, download) says if the click landed.
-    if (!(await loc.count().catch(() => 0))) return 'gone';
+    // An element only away while its list redraws is waited for (run
+    // 2026-12-01 17:56Z: after each opened inbox row the next row's link
+    // was away for over 5 s; 'gone' at once lost every second row).
+    if (!(await loc.count().catch(() => 0))
+      && !(await loc.waitFor({ state: 'attached', timeout: backMs }).then(() => true, () => false))) return 'gone';
     await loc.dispatchEvent('click', undefined, { timeout: clickMs });
     return 'dom-clicked';
   }

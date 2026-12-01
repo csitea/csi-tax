@@ -149,7 +149,11 @@ In the decisions lists (inbox, archive) a row whose document does not open
 within 30 s is logged as `MISS <list> row <n>`, with how the click went in
 (`click: clicked`, `dom-clicked` or `gone`), and the next rows still run;
 the step then FAILs with the count (the 15:33Z run lost the whole inbox to
-one row).
+one row). The inbox list redraws after each opened document: the next row
+is waited for (up to 30 s) before its date is read or it is clicked, never
+read as a row of another year (the 17:56Z run lost every second row).
+The tasks step is OK only when the "Tehtävät" tab changed the view (the
+17:56Z run saved the front page as the tasks page and said OK).
 
 A run drives the tab of the window that is logged in. The session's own tab is
 only the first choice: if that tab is closed or logged out (run 11, 2026-11-24:
